@@ -23,7 +23,7 @@ const STATUS_PATH = '/voice-moss/status'
 
 const STATUS_BODY = JSON.stringify({
   plugin: 'dsbot-voice-moss',
-  version: '0.1.4',
+  version: '0.2.0',
   slot: 'conversation.input.right',
   slotId: 'moss-voice',
   engine: 'dsh-moss-live',
