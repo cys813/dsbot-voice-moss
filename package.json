@@ -1,0 +1,32 @@
+{
+  "name": "dsbot-voice-moss",
+  "version": "0.1.0",
+  "description": "把 DS Bot 输入框右侧的语音按钮接管成 MOSS-Live 实时双讲面板（引擎由 dsh-moss-live 提供）",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "client.js",
+    "cordis.patch.yml",
+    "index.js",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node test/smoke.mjs"
+  },
+  "license": "MIT"
+}
