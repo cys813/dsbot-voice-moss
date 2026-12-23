@@ -1,0 +1,4 @@
+- insert:
+    - id: dsbot-voice-moss
+      name: 'dsbot-voice-moss'
+      config: {}
