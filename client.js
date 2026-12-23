@@ -214,7 +214,11 @@ html,body{background:transparent !important}
           const response = await fetch(`/speech/call/open?embed=1&session=${encodeURIComponent(sessionId)}`, { method: 'POST' })
           const payload = await response.json().catch(() => ({}))
           if (run !== runRef.current) return
-          if (response.status === 404) throw new Error('MOSS 引擎没在跑：在 设置 → 插件 里启用 dsh-moss-live，重启应用后再试。')
+          // 404: the route is gone. 405: the same path fell through to the
+          // host's GET-only static handler — both mean the engine is not running.
+          if (response.status === 404 || response.status === 405) {
+            throw new Error('MOSS 引擎没在跑：在 设置 → 插件 里启用 dsh-moss-live，然后重启应用再试（现在只看到宿主兜底路由回了 405/404）。')
+          }
           if (!response.ok || !payload.url) throw new Error(payload?.error?.message || `启动失败（HTTP ${response.status}）`)
           setSrc(payload.url)
         } catch (cause) {
