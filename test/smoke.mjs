@@ -80,13 +80,16 @@ for (const needle of [
   '.bt-voice{display:none !important}',
   '.dsa-group{display:none !important}',
   '.mvm-stage',
-  '.mvm-orb',
-  '.mvm-ring',
+  '.mvm-avatars',
+  '.mvm-av',
   '.mvm-caption',
   '.mvm-frame',
 ]) {
   assert.ok(css.includes(needle), `CSS must contain ${needle}`)
 }
+assert.ok(!css.includes('.mvm-orb'), 'the box-shaped middle must be gone')
+assert.ok(source.includes('useRoster'), 'avatars come from DS Bot\'s live roster when the slot provides it')
+assert.ok(source.includes(".bt-mark-img"), 'and fall back to the avatar images already on the page otherwise')
 
 // Engine call, stage takeover of the same-origin page, and audio hand-off.
 assert.ok(source.includes('/speech/call/open?embed=1&session='), 'must call the moss-live open endpoint')
@@ -100,6 +103,6 @@ assert.ok(source.includes('__dshMicStream'), 'must hand the captured stream to t
 
 console.log('[ok] slot conversation.input.right / id moss-voice')
 console.log('[ok] hides .bt-voice and .dsa-group')
-console.log('[ok] stage skeleton (orb/ring/caption) present')
+console.log('[ok] stage middle is the team avatars, no box-shaped iframe')
 console.log('[ok] drives start/stop/mute on the same-origin call page and mirrors .log .msg')
 console.log('[ok] calls /speech/call/open?embed=1&session= and injects __dshMicStream')
