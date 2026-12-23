@@ -11,7 +11,7 @@
  * actually loaded (a disabled or crashed bundle is otherwise indistinguishable
  * from "the button just doesn't show").
  *
- * `webServer` is declared as an optional inject: Cordis refuses to hand a
+ * `webServer` is declared in `inject`: Cordis refuses to hand a
  * service to a plugin that did not declare it (touching `ctx.webServer` without
  * that declaration throws at activation), and marking it optional keeps this
  * row mountable in profiles that have no web surface.
@@ -19,13 +19,13 @@
 
 export const name = 'dsbot-voice-moss'
 
-export const inject = { webServer: { required: false } }
+export const inject = ['webServer']
 
 const STATUS_PATH = '/voice-moss/status'
 
 const STATUS_BODY = JSON.stringify({
   plugin: 'dsbot-voice-moss',
-  version: '0.1.2',
+  version: '0.1.3',
   slot: 'conversation.input.right',
   slotId: 'moss-voice',
   engine: 'dsh-moss-live',
