@@ -1,6 +1,6 @@
 {
   "name": "dsbot-voice-moss",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "把 DS Bot 输入框右侧的语音按钮接管成 MOSS-Live 实时双讲面板（引擎由 dsh-moss-live 提供）",
   "type": "module",
   "exports": {
