@@ -10,31 +10,36 @@
  * tiny status endpoint that can be curled after a restart to prove the plugin
  * actually loaded (a disabled or crashed bundle is otherwise indistinguishable
  * from "the button just doesn't show").
+ *
+ * `webServer` is reached through `ctx.inject` rather than `ctx.webServer`:
+ * Cordis refuses to hand a service to a plugin that did not declare it, and a
+ * non-web profile simply never runs this branch instead of failing to activate.
  */
 
 export const name = 'dsbot-voice-moss'
 
 const STATUS_PATH = '/voice-moss/status'
 
+const STATUS_BODY = JSON.stringify({
+  plugin: 'dsbot-voice-moss',
+  version: '0.1.0',
+  slot: 'conversation.input.right',
+  slotId: 'moss-voice',
+  engine: 'dsh-moss-live',
+  engineEndpoint: '/speech/call/open',
+})
+
 export function apply(ctx) {
   ctx.logger?.info?.('dsbot-voice-moss: client button registered (engine: dsh-moss-live)')
 
-  if (!ctx.webServer?.register) return
-
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
-    path: STATUS_PATH,
-    handler: (req, res) => {
-      const body = JSON.stringify({
-        plugin: 'dsbot-voice-moss',
-        version: '0.1.0',
-        slot: 'conversation.input.right',
-        slotId: 'moss-voice',
-        engine: 'dsh-moss-live',
-        engineEndpoint: '/speech/call/open',
-      })
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(body)
-    },
-  }))
+  ctx.inject(['webServer'], (scope) => {
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact',
+      path: STATUS_PATH,
+      handler: (req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(STATUS_BODY)
+      },
+    }))
+  })
 }
