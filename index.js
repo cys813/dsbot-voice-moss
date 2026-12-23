@@ -11,18 +11,21 @@
  * actually loaded (a disabled or crashed bundle is otherwise indistinguishable
  * from "the button just doesn't show").
  *
- * `webServer` is reached through `ctx.inject` rather than `ctx.webServer`:
- * Cordis refuses to hand a service to a plugin that did not declare it, and a
- * non-web profile simply never runs this branch instead of failing to activate.
+ * `webServer` is declared as an optional inject: Cordis refuses to hand a
+ * service to a plugin that did not declare it (touching `ctx.webServer` without
+ * that declaration throws at activation), and marking it optional keeps this
+ * row mountable in profiles that have no web surface.
  */
 
 export const name = 'dsbot-voice-moss'
+
+export const inject = { webServer: { required: false } }
 
 const STATUS_PATH = '/voice-moss/status'
 
 const STATUS_BODY = JSON.stringify({
   plugin: 'dsbot-voice-moss',
-  version: '0.1.1',
+  version: '0.1.2',
   slot: 'conversation.input.right',
   slotId: 'moss-voice',
   engine: 'dsh-moss-live',
@@ -32,14 +35,14 @@ const STATUS_BODY = JSON.stringify({
 export function apply(ctx) {
   ctx.logger?.info?.('dsbot-voice-moss: client button registered (engine: dsh-moss-live)')
 
-  ctx.inject(['webServer'], (scope) => {
-    scope.effect(() => scope.webServer.register({
-      kind: 'exact',
-      path: STATUS_PATH,
-      handler: (req, res) => {
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(STATUS_BODY)
-      },
-    }))
-  })
+  if (!ctx.webServer?.register) return
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: STATUS_PATH,
+    handler: (req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(STATUS_BODY)
+    },
+  }))
 }
