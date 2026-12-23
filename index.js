@@ -6,15 +6,13 @@
  * `dsh-moss-live`, which exposes `POST /speech/call/open?embed=1&session=…`.
  * The client half only takes over the composer slot and embeds that call page.
  *
- * The host half exists for two reasons: a bundle needs a row to mount, and a
- * tiny status endpoint that can be curled after a restart to prove the plugin
- * actually loaded (a disabled or crashed bundle is otherwise indistinguishable
- * from "the button just doesn't show").
+ * The host half does very little: a bundle needs a row to mount, and it adds one
+ * status endpoint so a restart can be verified instead of guessed at.
  *
- * `webServer` is declared in `inject`: Cordis refuses to hand a
- * service to a plugin that did not declare it (touching `ctx.webServer` without
- * that declaration throws at activation), and marking it optional keeps this
- * row mountable in profiles that have no web surface.
+ * That endpoint is strictly optional. `webServer` is a sibling service, Cordis
+ * only hands it over to a plugin that declares it in `inject`, and this plugin
+ * must never fail to activate over a diagnostic route: the guarded block below
+ * drops the route and keeps the button working.
  */
 
 export const name = 'dsbot-voice-moss'
@@ -25,7 +23,7 @@ const STATUS_PATH = '/voice-moss/status'
 
 const STATUS_BODY = JSON.stringify({
   plugin: 'dsbot-voice-moss',
-  version: '0.1.3',
+  version: '0.1.4',
   slot: 'conversation.input.right',
   slotId: 'moss-voice',
   engine: 'dsh-moss-live',
@@ -35,14 +33,17 @@ const STATUS_BODY = JSON.stringify({
 export function apply(ctx) {
   ctx.logger?.info?.('dsbot-voice-moss: client button registered (engine: dsh-moss-live)')
 
-  if (!ctx.webServer?.register) return
-
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
-    path: STATUS_PATH,
-    handler: (req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(STATUS_BODY)
-    },
-  }))
+  try {
+    if (!ctx.webServer?.register) return
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path: STATUS_PATH,
+      handler: (req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(STATUS_BODY)
+      },
+    }))
+  } catch (error) {
+    ctx.logger?.warn?.(`dsbot-voice-moss: status route skipped (${error && error.message ? error.message : error})`)
+  }
 }
