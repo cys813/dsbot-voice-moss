@@ -52,11 +52,13 @@ window.__ModuleLoader__.load({
 
 /* The stage: same skeleton as DS Bot's own voice pane. */
 .mvm-stage{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;background:var(--dsw-alias-bg-layer-1,#fff);animation:mvm-fade .2s ease-out}
-.mvm-orb{position:relative;width:200px;height:200px;display:grid;place-items:center;margin-bottom:8px}
-.mvm-ring{position:absolute;inset:34px;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover,#f2f2f2);transform:scale(1);transition:transform .08s linear}
-.mvm-ring-2{inset:14px;background:none;box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2,#eee);opacity:.8}
-.mvm-stage[data-phase=thinking] .mvm-ring{animation:mvm-breathe 1.6s ease-in-out infinite}
-.mvm-stage[data-phase=speaking] .mvm-ring{animation:mvm-speak .9s ease-in-out infinite}
+/* Middle of the stage: the team's bots, one avatar each. */
+.mvm-avatars{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;max-width:min(440px,100%);min-height:72px;margin-bottom:6px}
+.mvm-av{width:56px;height:56px;border-radius:50%;object-fit:cover;display:grid;place-items:center;background:var(--dsw-alias-interactive-bg-hover,#f2f2f2);color:var(--dsw-alias-label-primary,#111);font-size:19px;font-weight:600;line-height:1;overflow:hidden;box-shadow:0 0 0 0 rgba(34,197,94,0);transition:transform .18s ease,box-shadow .18s ease}
+.mvm-av-img{width:100%;height:100%;object-fit:cover;display:block}
+.mvm-stage[data-phase=speaking] .mvm-av{animation:mvm-breathe 1.5s ease-in-out infinite}
+.mvm-stage[data-phase=thinking] .mvm-av{animation:mvm-breathe 2.6s ease-in-out infinite}
+.mvm-av:first-child{box-shadow:0 0 0 2px var(--dsw-alias-state-success-primary,#22c55e)}
 @keyframes mvm-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
 @keyframes mvm-speak{0%,100%{transform:scale(1.04)}30%{transform:scale(1.2)}60%{transform:scale(1.1)}}
 .mvm-name{font-size:16px;line-height:22px;font-weight:500;color:var(--dsw-alias-label-primary,#111)}
@@ -110,7 +112,57 @@ html,body{background:transparent !important}
 
     const PHASE_OF_DOT = { connecting: 'thinking', speaking: 'speaking', live: 'live' }
 
-    function MossVoiceButton({ sessionId }) {
+    /** One avatar circle: the Bot's own picture when it has one, else its initial. */
+    function Avatar({ bot }) {
+      const src = typeof bot?.avatar === 'string' && bot.avatar.startsWith('data:image') ? bot.avatar : ''
+      if (src) return h('span', { className: 'mvm-av' },
+        h('img', { className: 'mvm-av-img', src, alt: String(bot?.name || ''), loading: 'lazy' }))
+      const name = String(bot?.name || '').trim()
+      return h('span', { className: 'mvm-av' }, name ? Array.from(name)[0].toUpperCase() : '·')
+    }
+
+    /** Preferred source: DS Bot hands slot entries its live team roster. */
+    function RosterRow({ useRoster }) {
+      const snapshot = useRoster(state => state)
+      const bots = snapshot && snapshot.byId ? Object.values(snapshot.byId).filter(Boolean) : []
+      if (!bots.length) return h(DomRow)
+      return h('div', { className: 'mvm-avatars' },
+        bots.slice(0, 8).map((bot, index) => h(Avatar, { key: bot.id || index, bot })))
+    }
+
+    /** Fallback: read the avatar images DS Bot already rendered in its own chrome. */
+    function DomRow() {
+      const [bots, setBots] = useState([])
+      useEffect(() => {
+        const read = () => {
+          const found = []
+          const seen = new Set()
+          for (const img of document.querySelectorAll('img')) {
+            const src = img.getAttribute('src') || ''
+            if (!src.startsWith('data:image') || seen.has(src)) continue
+            const host = img.closest('.bt-mark-img, [class*="bt-mark"], [class*="bt-sidebar"], [class*="bt-cluster"]')
+            if (!host) continue
+            seen.add(src)
+            found.push({ src, name: img.getAttribute('alt') || '' })
+          }
+          if (found.length) setBots(found.slice(0, 8))
+        }
+        read()
+        const timer = setInterval(read, 1500)
+        return () => clearInterval(timer)
+      }, [])
+      if (!bots.length) {
+        return h('div', { className: 'mvm-avatars' }, h('span', { className: 'mvm-av' }, '·'))
+      }
+      return h('div', { className: 'mvm-avatars' },
+        bots.map(item => h(Avatar, { key: item.src, bot: { name: item.name, avatar: item.src } })))
+    }
+
+    function BotsRow({ useRoster }) {
+      return typeof useRoster === 'function' ? h(RosterRow, { useRoster }) : h(DomRow)
+    }
+
+    function MossVoiceButton({ sessionId, useRoster }) {
       const [open, setOpen] = useState(false)
       const [busy, setBusy] = useState(false)
       const [src, setSrc] = useState('')
@@ -313,7 +365,10 @@ html,body{background:transparent !important}
 
       const inCall = Boolean(src)
       const label = inCall ? '返回实时语音舞台' : '实时语音（MOSS-Live 全双工）'
-      const showFrameCard = Boolean(src) && (!mirror.ready || frameFailed)
+      // The call page stays invisible on purpose: its own chrome is what made the
+      // stage look like a box. If we cannot reach its document we say so and offer
+      // the page in a separate window instead of painting it in the middle.
+      const blocked = inCall && (!mirror.ready || frameFailed)
       const phase = mirror.ready ? mirror.phase : (busy ? 'thinking' : 'idle')
       const caption = mirror.caption || (mirror.active ? '正在听你说…' : '点「开始对话」，然后直接说话。')
       const status = mirror.label || (busy ? '正在接通…' : inCall ? '就绪' : '')
@@ -334,9 +389,7 @@ html,body{background:transparent !important}
         body = h('div', { className: 'mvm-state', role: 'status' }, busy ? '正在接通…' : '准备中…')
       } else {
         body = h(React.Fragment, null,
-          h('div', { className: 'mvm-orb', 'aria-hidden': true },
-            h('div', { className: 'mvm-ring' }),
-            h('div', { className: 'mvm-ring mvm-ring-2' })),
+          h(BotsRow, { useRoster }),
           h('div', { className: 'mvm-name' }, '实时语音'),
           h('div', { className: 'mvm-status', role: 'status', 'aria-live': 'polite' }, status),
           h('div', { className: 'mvm-caption', key: caption.slice(0, 12) }, caption),
@@ -373,7 +426,7 @@ html,body{background:transparent !important}
           title: 'MOSS-Live 实时语音',
           allow: 'microphone; autoplay; clipboard-write',
           referrerPolicy: 'no-referrer',
-          className: 'mvm-frame' + (showFrameCard ? ' mvm-shown' : ''),
+          className: 'mvm-frame',
           onLoad: adopt,
           onError: () => setFrameFailed(true),
         })
@@ -394,7 +447,14 @@ html,body{background:transparent !important}
           'aria-label': '关闭',
           onClick: hangUp,
         }, icon(CLOSE, 15)),
-        showFrameCard ? h('div', { className: 'mvm-state', role: 'note' }, '这个通话页不能在这里接管家，改成原样显示。') : null,
+        blocked ? h('div', { className: 'mvm-note', role: 'note' },
+          '通话页不能在这里接管（跨源或加载失败）。',
+          h('button', {
+            type: 'button',
+            className: 'mvm-small',
+            style: { marginLeft: '8px' },
+            onClick: () => { try { window.open(src, 'dsh-moss-call') } catch { /* popup blocked */ } },
+          }, '在新窗口打开')) : null,
         body,
         frame)
         : null
