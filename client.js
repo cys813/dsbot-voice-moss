@@ -1,20 +1,24 @@
 /**
  * dsbot-voice-moss — client half.
  *
- * DS Bot registers its own voice-chat button into the DSH client slot
- * `conversation.input.right` with id `bot-voice`. That button is half duplex:
- * dictate → send → read the reply back. This plugin registers a button in the
- * same slot that instead opens the MOSS-Live full-duplex call page, and hides
- * the two buttons it replaces:
+ * DS Bot ships a half-duplex voice button in the DSH client slot
+ * `conversation.input.right` (id `bot-voice`): dictate → send → read the reply
+ * back. This plugin registers its own button in the same slot, opens the
+ * MOSS-Live full-duplex call behind it, and hides the buttons it replaces:
  *
  *   .bt-voice  — DS Bot's own voice-chat button
- *   .dsa-group — the phone button that dsh-moss-live's client adds on the left
+ *   .dsa-group — the phone button dsh-moss-live's own client adds on the left
  *
- * The relay, the API key and the tool bridging stay in dsh-moss-live; this
- * file only calls `POST /speech/call/open?embed=1&session=…` and embeds the
- * returned same-origin call page, handing it the microphone stream the parent
- * page captured (the call page is same-origin but the shell denies
- * getUserMedia inside frames).
+ * The call UI is a stage shaped like DS Bot's own voice pane (ring, status line,
+ * caption, round controls under it) rather than a corner panel. The MOSS call
+ * page is served from this very origin (`/speech/app/product/embed.html`), so
+ * when the browser lets us reach its document we hide its chrome and drive it
+ * from here: status dot → phase, transcript → caption, and our buttons forward
+ * clicks to its `#start` / `#stop` / `#mute`. If that access ever fails (the
+ * engine moves off-origin), the stage falls back to showing the page itself.
+ *
+ * Audio capture stays in this page: the shell denies getUserMedia inside frames,
+ * so we capture here and hand the stream to the call page as `__dshMicStream`.
  */
 window.__ModuleLoader__.load({
   id: 'dsbot-voice-moss',
@@ -33,6 +37,7 @@ window.__ModuleLoader__.load({
     const SLOT = 'conversation.input.right'
     const ID = 'moss-voice'
     const ORDER = 101
+    const POLL_MS = 400
 
     const CSS = `
 .mvm-trigger{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
@@ -45,37 +50,65 @@ window.__ModuleLoader__.load({
 @keyframes mvm-pulse{0%,100%{opacity:.35}50%{opacity:1}}
 @media (prefers-reduced-motion: reduce){.mvm-trigger.mvm-busy svg{animation:none}}
 
-.mvm-panel{position:fixed;right:16px;bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:2147483000;width:min(380px,calc(100vw - 24px));height:min(520px,calc(100vh - 150px));display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 24px 70px rgba(0,0,0,.35);overflow:hidden}
-.mvm-head{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#eee);flex:none}
-.mvm-title{font-size:13px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-primary,#111);white-space:nowrap}
-.mvm-sub{font-size:12px;color:var(--dsw-alias-label-tertiary,#999);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mvm-head .mvm-spacer{flex:1}
-.mvm-icon{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,#666);cursor:pointer}
-.mvm-icon:hover{background:var(--dsw-alias-interactive-bg-hover,#f2f2f2);color:var(--dsw-alias-label-primary,#111)}
-.mvm-icon svg{width:16px;height:16px;display:block}
-.mvm-body{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
-.mvm-body iframe{width:100%;height:100%;border:0;display:block;background:transparent}
-.mvm-state{flex:1;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;padding:22px;text-align:center;font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary,#666)}
+/* The stage: same skeleton as DS Bot's own voice pane. */
+.mvm-stage{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;background:var(--dsw-alias-bg-layer-1,#fff);animation:mvm-fade .2s ease-out}
+.mvm-orb{position:relative;width:200px;height:200px;display:grid;place-items:center;margin-bottom:8px}
+.mvm-ring{position:absolute;inset:34px;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover,#f2f2f2);transform:scale(1);transition:transform .08s linear}
+.mvm-ring-2{inset:14px;background:none;box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2,#eee);opacity:.8}
+.mvm-stage[data-phase=thinking] .mvm-ring{animation:mvm-breathe 1.6s ease-in-out infinite}
+.mvm-stage[data-phase=speaking] .mvm-ring{animation:mvm-speak .9s ease-in-out infinite}
+@keyframes mvm-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+@keyframes mvm-speak{0%,100%{transform:scale(1.04)}30%{transform:scale(1.2)}60%{transform:scale(1.1)}}
+.mvm-name{font-size:16px;line-height:22px;font-weight:500;color:var(--dsw-alias-label-primary,#111)}
+.mvm-status{font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);min-height:18px}
+.mvm-caption{min-height:44px;max-width:min(560px,100%);font-size:15px;line-height:22px;color:var(--dsw-alias-label-primary,#111);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;animation:mvm-blur .25s ease-out}
+.mvm-note{font-size:12px;color:var(--dsw-alias-state-error-primary,#dc2626)}
+.mvm-bar{display:flex;gap:16px;align-items:center;justify-content:center;padding:0 0 32px;margin-top:4px}
+.mvm-btn{position:relative;width:52px;height:52px;border-radius:50%;border:0;background:var(--dsw-alias-interactive-bg-hover,#f2f2f2);color:var(--dsw-alias-label-primary,#111);display:grid;place-items:center;cursor:pointer;transition:background-color .15s ease,transform .12s ease}
+.mvm-btn:hover{background:var(--dsw-alias-interactive-bg-active,#e8e8e8)}
+.mvm-btn:active{transform:scale(.94)}
+.mvm-btn:disabled{opacity:.45;cursor:default}
+.mvm-btn.mvm-end{background:#ff3e51;color:#fff}
+.mvm-btn.mvm-end:hover{background:#e02135}
+.mvm-btn.mvm-on{background:var(--dsw-alias-label-primary,#111);color:var(--dsw-alias-bg-layer-1,#fff)}
+.mvm-pill{height:44px;padding:0 26px;border:0;border-radius:22px;background:var(--dsw-alias-label-primary,#111);color:var(--dsw-alias-bg-layer-1,#fff);font:inherit;font-size:14px;cursor:pointer}
+.mvm-pill:disabled{opacity:.5;cursor:default}
+.mvm-close{position:absolute;top:calc(12px + env(safe-area-inset-top,0px));right:12px;width:34px;height:34px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:50%;background:var(--dsw-alias-interactive-bg-hover,#f2f2f2);color:var(--dsw-alias-label-secondary,#666);cursor:pointer}
+.mvm-close svg{width:16px;height:16px;display:block}
+/* Hidden while we mirror it; also the fallback card when same-origin access fails. */
+.mvm-frame{position:absolute;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none}
+.mvm-frame.mvm-shown{position:relative;inset:auto;width:min(420px,100%);height:min(520px,70vh);opacity:1;pointer-events:auto;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:var(--dsw-radius-lg,16px);overflow:hidden}
+.mvm-state{display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;max-width:min(420px,100%);font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary,#666)}
 .mvm-state.mvm-err{color:var(--dsw-alias-state-error-primary,#dc2626)}
 .mvm-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
-.mvm-button{height:28px;padding:0 12px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#111);font-size:12px;line-height:26px;cursor:pointer}
-.mvm-button:hover{background:var(--dsw-alias-interactive-bg-hover,#f2f2f2)}
-.mvm-button.mvm-primary{background:var(--dsw-alias-label-primary,#111);border-color:transparent;color:var(--dsw-alias-bg-layer-1,#fff)}
-.mvm-hint{font-size:11px;color:var(--dsw-alias-label-tertiary,#999)}
-.mvm-away{position:absolute;inset:0}
+.mvm-small{height:30px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#111);font-size:12px;cursor:pointer}
+@keyframes mvm-fade{from{opacity:0}to{opacity:1}}
+@keyframes mvm-blur{from{opacity:0;filter:blur(2px)}to{opacity:1;filter:none}}
+@media (prefers-reduced-motion: reduce){.mvm-stage,.mvm-caption,.mvm-ring{animation:none!important}}
 
 /* Hand-over: the two buttons this plugin replaces. */
 .bt-voice{display:none !important}
 .dsa-group{display:none !important}
 `
 
+    // Chrome we take over from the call page, so the stage owns the layout.
+    const PAGE_STYLE = `
+html,body{background:transparent !important}
+.call{padding:0 !important;gap:0 !important}
+.row.status,.controls,.hint,.empty{display:none !important}
+.log{padding:0 !important;gap:6px !important}
+`
+
     const PHONE = 'M6.6 3.8c.9 0 1.7.6 1.9 1.5l.7 2.5c.2.8 0 1.6-.6 2.1l-1.2 1.1a13.8 13.8 0 0 0 5.6 5.6l1.1-1.2c.5-.6 1.3-.8 2.1-.6l2.5.7c.9.2 1.5 1 1.5 1.9v1.5c0 1.4-1.1 2.5-2.5 2.5C10.6 21.4 2.6 13.4 2.6 5.9c0-1.4 1.1-2.5 2.5-2.5h1.5Z'
     const CLOSE = 'M7 7l10 10M17 7L7 17'
+    const MIC = 'M12 4.5a2.6 2.6 0 0 1 2.6 2.6v4.3a2.6 2.6 0 0 1-5.2 0V7.1A2.6 2.6 0 0 1 12 4.5ZM6.5 11a5.5 5.5 0 0 0 11 0M12 16.5V20'
 
     function icon(path, size = 16) {
       return h('svg', { viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true', width: size, height: size },
         h('path', { d: path, stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }))
     }
+
+    const PHASE_OF_DOT = { connecting: 'thinking', speaking: 'speaking', live: 'live' }
 
     function MossVoiceButton({ sessionId }) {
       const [open, setOpen] = useState(false)
@@ -83,13 +116,13 @@ window.__ModuleLoader__.load({
       const [src, setSrc] = useState('')
       const [error, setError] = useState('')
       const [micError, setMicError] = useState('')
+      const [frameFailed, setFrameFailed] = useState(false)
+      // Mirrored call state: 'idle' until the page reports itself in a call.
+      const [mirror, setMirror] = useState({ ready: false, phase: 'idle', label: '', caption: '', active: false, muted: false })
 
       const streamRef = useRef(null)
       const frameRef = useRef(null)
-      const panelRef = useRef(null)
-      const triggerRef = useRef(null)
-      // Every begin/hang-up bumps this; a resume that finds a newer value is
-      // stale and must clean up instead of touching state or the microphone.
+      const docRef = useRef(null)
       const runRef = useRef(0)
       const prevSession = useRef(sessionId)
 
@@ -102,17 +135,21 @@ window.__ModuleLoader__.load({
 
       const hangUp = useCallback(() => {
         runRef.current += 1
+        try {
+          const doc = docRef.current
+          if (doc && !doc.getElementById('stop').hidden) doc.getElementById('stop').click()
+        } catch { /* already gone */ }
+        docRef.current = null
         stopMic()
         setOpen(false)
         setSrc('')
         setError('')
         setMicError('')
+        setFrameFailed(false)
         setBusy(false)
-        try { triggerRef.current?.focus?.() } catch { /* unmounted */ }
+        setMirror({ ready: false, phase: 'idle', label: '', caption: '', active: false, muted: false })
       }, [stopMic])
 
-      // An unmounting button (session switch, plugin reload) must not leave the
-      // microphone open: the call page never owns the capture stream.
       useEffect(() => () => {
         runRef.current += 1
         stopMic()
@@ -135,17 +172,6 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKey, true)
       }, [open, hangUp])
 
-      const handMicToFrame = useCallback(() => {
-        const frame = frameRef.current
-        const stream = streamRef.current
-        if (!frame || !stream) return
-        try {
-          frame.contentWindow.__dshMicStream = stream
-        } catch {
-          // Cross-origin or not loaded yet: the page falls back to its own capture.
-        }
-      }, [])
-
       const begin = useCallback(async ({ skipMic = false } = {}) => {
         if (!sessionId) return
         const run = runRef.current + 1
@@ -153,6 +179,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         setMicError('')
+        setFrameFailed(false)
         setSrc('')
         setOpen(true)
 
@@ -187,17 +214,12 @@ window.__ModuleLoader__.load({
           const response = await fetch(`/speech/call/open?embed=1&session=${encodeURIComponent(sessionId)}`, { method: 'POST' })
           const payload = await response.json().catch(() => ({}))
           if (run !== runRef.current) return
-          if (response.status === 404) {
-            throw new Error('MOSS 引擎没在跑：在 设置 → 插件 里启用 dsh-moss-live，重启应用后再试。')
-          }
-          if (!response.ok || !payload.url) {
-            throw new Error(payload?.error?.message || `启动失败（HTTP ${response.status}）`)
-          }
+          if (response.status === 404) throw new Error('MOSS 引擎没在跑：在 设置 → 插件 里启用 dsh-moss-live，重启应用后再试。')
+          if (!response.ok || !payload.url) throw new Error(payload?.error?.message || `启动失败（HTTP ${response.status}）`)
           setSrc(payload.url)
         } catch (cause) {
           if (run !== runRef.current) return
           setError(String(cause && cause.message ? cause.message : cause))
-          // A call that never opened must not keep the microphone.
           stopMic()
         } finally {
           if (run === runRef.current) setBusy(false)
@@ -212,63 +234,169 @@ window.__ModuleLoader__.load({
         void begin()
       }, [src, begin])
 
+      /** Take over the call page's own chrome and start mirroring its state. */
+      const adopt = useCallback(() => {
+        const frame = frameRef.current
+        if (!frame) return
+        let doc = null
+        try {
+          doc = frame.contentDocument
+          if (!doc || !doc.body) throw new Error('no document')
+          const style = doc.createElement('style')
+          style.dataset.dsbotVoiceMoss = 'true'
+          style.textContent = PAGE_STYLE
+          doc.head.appendChild(style)
+        } catch {
+          docRef.current = null
+          setMirror(current => ({ ...current, ready: false }))
+          return
+        }
+        // Hand the microphone to the page after we prove we can reach it.
+        try {
+          frame.contentWindow.__dshMicStream = streamRef.current || undefined
+        } catch { /* page captures on its own */ }
+        docRef.current = doc
+        setMirror(current => ({ ...current, ready: true }))
+      }, [])
+
+      // Mirror status, transcript and call state out of the page.
+      useEffect(() => {
+        if (!open || !mirror.ready) return undefined
+        const read = () => {
+          const doc = docRef.current
+          if (!doc) return
+          try {
+            const dot = doc.getElementById('dot')
+            const label = doc.getElementById('label')
+            const stop = doc.getElementById('stop')
+            const mute = doc.getElementById('mute')
+            const messages = doc.querySelectorAll('.log .msg')
+            const last = messages.length ? messages[messages.length - 1] : null
+            const partial = doc.querySelector('.log .msg.partial')
+            const phase = PHASE_OF_DOT[(dot && dot.className.replace('dot', '').trim()) || ''] || 'idle'
+            const next = {
+              ready: true,
+              phase,
+              label: (label && label.textContent) || '',
+              caption: ((partial || last) && (partial || last).textContent) || '',
+              active: Boolean(stop) && !stop.hidden,
+              muted: Boolean(mute) && !mute.hidden && mute.getAttribute('aria-pressed') === 'true',
+            }
+            setMirror(current => (
+              current.phase === next.phase
+              && current.label === next.label
+              && current.caption === next.caption
+              && current.active === next.active
+              && current.muted === next.muted
+            ) ? current : next)
+          } catch {
+            docRef.current = null
+            setMirror(current => ({ ...current, ready: false }))
+          }
+        }
+        read()
+        const timer = setInterval(read, POLL_MS)
+        return () => clearInterval(timer)
+      }, [open, mirror.ready])
+
+      /** Forward a click into the call page: real state changes happen there. */
+      const press = useCallback(elementId => {
+        try {
+          const button = docRef.current?.getElementById(elementId)
+          if (button && !button.hidden && !button.disabled) button.click()
+        } catch { /* page gone */ }
+      }, [])
+
       const inCall = Boolean(src)
-      const label = inCall ? '返回实时语音面板' : '实时语音（MOSS-Live 全双工）'
+      const label = inCall ? '返回实时语音舞台' : '实时语音（MOSS-Live 全双工）'
+      const showFrameCard = Boolean(src) && (!mirror.ready || frameFailed)
+      const phase = mirror.ready ? mirror.phase : (busy ? 'thinking' : 'idle')
+      const caption = mirror.caption || (mirror.active ? '正在听你说…' : '点「开始对话」，然后直接说话。')
+      const status = mirror.label || (busy ? '正在接通…' : inCall ? '就绪' : '')
 
       let body
       if (error) {
         body = h('div', { className: 'mvm-state mvm-err', role: 'alert' },
           h('span', null, error),
           h('div', { className: 'mvm-actions' },
-            h('button', { type: 'button', className: 'mvm-button mvm-primary', onClick: () => void begin() }, '重试')))
+            h('button', { type: 'button', className: 'mvm-small', onClick: () => void begin() }, '重试')))
       } else if (micError) {
         body = h('div', { className: 'mvm-state mvm-err', role: 'alert' },
           h('span', null, micError),
           h('div', { className: 'mvm-actions' },
-            h('button', { type: 'button', className: 'mvm-button mvm-primary', onClick: () => void begin() }, '重试'),
-            h('button', { type: 'button', className: 'mvm-button', onClick: () => void begin({ skipMic: true }) }, '仍然打开（页面内申请麦克风）')))
-      } else if (src) {
-        body = h('iframe', {
+            h('button', { type: 'button', className: 'mvm-small', onClick: () => void begin() }, '重试'),
+            h('button', { type: 'button', className: 'mvm-small', onClick: () => void begin({ skipMic: true }) }, '仍然打开（页面内申请麦克风）')))
+      } else if (!inCall) {
+        body = h('div', { className: 'mvm-state', role: 'status' }, busy ? '正在接通…' : '准备中…')
+      } else {
+        body = h(React.Fragment, null,
+          h('div', { className: 'mvm-orb', 'aria-hidden': true },
+            h('div', { className: 'mvm-ring' }),
+            h('div', { className: 'mvm-ring mvm-ring-2' })),
+          h('div', { className: 'mvm-name' }, '实时语音'),
+          h('div', { className: 'mvm-status', role: 'status', 'aria-live': 'polite' }, status),
+          h('div', { className: 'mvm-caption', key: caption.slice(0, 12) }, caption),
+          h('div', { className: 'mvm-bar' },
+            mirror.active
+              ? h(React.Fragment, null,
+                h('button', {
+                  type: 'button',
+                  className: 'mvm-btn' + (mirror.muted ? ' mvm-on' : ''),
+                  title: mirror.muted ? '取消静音' : '静音',
+                  'aria-label': mirror.muted ? '取消静音' : '静音',
+                  'aria-pressed': mirror.muted,
+                  onClick: () => press('mute'),
+                }, icon(MIC, 20)),
+                h('button', {
+                  type: 'button',
+                  className: 'mvm-btn mvm-end',
+                  title: '结束通话',
+                  'aria-label': '结束通话',
+                  onClick: hangUp,
+                }, icon(CLOSE, 20)))
+              : h('button', {
+                type: 'button',
+                className: 'mvm-pill',
+                disabled: busy || !mirror.ready,
+                onClick: () => press('start'),
+              }, busy ? '正在接通…' : mirror.ready ? '开始对话' : '正在准备通话页…')))
+      }
+
+      const frame = inCall
+        ? h('iframe', {
           ref: frameRef,
           src,
           title: 'MOSS-Live 实时语音',
           allow: 'microphone; autoplay; clipboard-write',
           referrerPolicy: 'no-referrer',
-          onLoad: handMicToFrame,
-          onError: () => setError('通话页加载失败：确认 dsh-moss-live 的中继在运行，然后重试。'),
+          className: 'mvm-frame' + (showFrameCard ? ' mvm-shown' : ''),
+          onLoad: adopt,
+          onError: () => setFrameFailed(true),
         })
-      } else {
-        body = h('div', { className: 'mvm-state', role: 'status' }, busy ? '正在接通…' : '准备中…')
-      }
+        : null
 
-      const panel = open
+      const stage = open
         ? h('div', {
-          className: 'mvm-panel',
+          className: 'mvm-stage',
           role: 'dialog',
-          'aria-modal': 'false',
-          'aria-label': 'MOSS-Live 实时语音',
-          ref: panelRef,
-          tabIndex: -1,
+          'aria-modal': 'true',
+          'aria-label': '实时语音',
+          'data-phase': phase,
         },
-        h('div', { className: 'mvm-head' },
-          h('span', { className: 'mvm-title' }, '实时语音'),
-          h('span', { className: 'mvm-sub' }, inCall ? 'MOSS-Live' : ''),
-          h('span', { className: 'mvm-spacer' }),
-          h('button', {
-            type: 'button',
-            className: 'mvm-icon',
-            title: inCall ? '挂断并关闭' : '取消',
-            'aria-label': inCall ? '挂断并关闭' : '取消',
-            onClick: hangUp,
-          }, icon(CLOSE, 15))),
-        h('div', { className: 'mvm-body' }, body),
-        h('div', { className: 'mvm-hint', style: { padding: '6px 12px 10px', textAlign: 'center' } },
-          inCall ? '说话即可，随时打断；挂断后记录写入通话历史。' : '引擎：dsh-moss-live'))
+        h('button', {
+          type: 'button',
+          className: 'mvm-close',
+          title: '关闭',
+          'aria-label': '关闭',
+          onClick: hangUp,
+        }, icon(CLOSE, 15)),
+        showFrameCard ? h('div', { className: 'mvm-state', role: 'note' }, '这个通话页不能在这里接管家，改成原样显示。') : null,
+        body,
+        frame)
         : null
 
       return h(React.Fragment, null,
         h('button', {
-          ref: triggerRef,
           type: 'button',
           className: 'mvm-trigger' + (busy || inCall ? ' mvm-busy' : '') + (inCall ? ' mvm-live' : ''),
           title: label,
@@ -276,7 +404,7 @@ window.__ModuleLoader__.load({
           disabled: !sessionId || busy,
           onClick: openCall,
         }, icon(PHONE, 17)),
-        panel ? (createPortal ? createPortal(panel, document.body) : panel) : null)
+        stage ? (createPortal ? createPortal(stage, document.body) : stage) : null)
     }
 
     MossVoiceButton.displayName = 'MossVoiceButton'
